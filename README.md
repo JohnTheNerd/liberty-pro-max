@@ -150,8 +150,9 @@ pace to the screen, up to 120 fps on a 120 Hz one. The game's log is
 
 ### iPhone (experimental)
 
-The same, with the iPhone connected instead (with both connected,
-`--iphone` picks the phone):
+For the [prepared Xcode project](docs/iphone-pc.md), open `LibertyPC.xcodeproj`, select the LibertyPC scheme and your iPhone, then press ⌘R.
+
+The separate command-line installer also supports iPhone.
 
 ```bash
 ./install-ios.sh --iphone YOUR_TEAM_ID

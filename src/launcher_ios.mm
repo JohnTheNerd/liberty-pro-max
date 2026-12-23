@@ -15,18 +15,23 @@
 #include <vector>
 
 #include "achievements.h"
-#include "launcher_options.h"
+#include "launcher_mobile_options.h"
 #if !TARGET_OS_TV
 #include "launcher_shader_preparation.h"
 #endif
 
+// The Xcode target embeds the read-only PC installation. Legacy command-line
+// installs can still supply Documents/game. Saves always use Documents/gtaiv.
+static NSString* IosGameRoot() {
+  NSString* bundled = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"game"];
+  if (MobileTransferRecoveryAvailable(bundled)) return bundled;
+  return [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/game"];
+}
+
+std::string IosGameDirectory() { return IosGameRoot().fileSystemRepresentation; }
+
 namespace {
 
-// The game's resolution (its -width/-height) and frame limit.
-NSString* const kIosResolutionKey = @"IosResolution";  // index into Resolutions()
-// 0: 60 (the display's own pace where it shows no more), 1: 40, 2: 30,
-// 3: off (no limiter; the display still paces).
-NSString* const kIosFrameLimitKey = @"IosFrameLimit";
 struct Resolution {
   int w, h;
   NSString* title;
@@ -139,7 +144,9 @@ typedef NS_ENUM(NSInteger, LpmSection) { kGame, kExtrasSection, kGraphics, kFixe
   logo.contentMode = UIViewContentModeScaleAspectFit;
   logo.translatesAutoresizingMaskIntoConstraints = NO;
   UILabel* title = [UILabel new];
-  title.text = @"Liberty Pro Max";
+  title.text = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleDisplayName"] ?: @"Liberty Pro Max";
+  title.adjustsFontSizeToFitWidth = YES;
+  title.minimumScaleFactor = 0.55;
   title.font = [UIFont systemFontOfSize:34 weight:UIFontWeightBold];
   title.textColor = UIColor.whiteColor;
   title.translatesAutoresizingMaskIntoConstraints = NO;
@@ -174,6 +181,7 @@ typedef NS_ENUM(NSInteger, LpmSection) { kGame, kExtrasSection, kGraphics, kFixe
     [logo.heightAnchor constraintEqualToConstant:96],
     [title.centerYAnchor constraintEqualToAnchor:logo.centerYAnchor],
     [title.leadingAnchor constraintEqualToAnchor:logo.trailingAnchor constant:20],
+    [title.trailingAnchor constraintLessThanOrEqualToAnchor:play.leadingAnchor constant:-16],
     [play.centerYAnchor constraintEqualToAnchor:logo.centerYAnchor],
     [play.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-32],
     [play.widthAnchor constraintEqualToConstant:220],
@@ -187,6 +195,15 @@ typedef NS_ENUM(NSInteger, LpmSection) { kGame, kExtrasSection, kGraphics, kFixe
 
 - (void)play:(id)sender {
   if (self.shaderPreparation.running) return;
+  NSString* root = IosGameRoot();
+  if (MobileTransferInProgress(root) || !MobileTransferRecoveryAvailable(root)) {
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Waiting for PC game files"
+        message:@"The PC data is incomplete. Check the game folder under Copy Bundle Resources and run LibertyPC again."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+    return;
+  }
   [_d synchronize];
   g_play = true;
 }
@@ -212,9 +229,9 @@ typedef NS_ENUM(NSInteger, LpmSection) { kGame, kExtrasSection, kGraphics, kFixe
     return @"Lower resolutions keep 60 fps steadier in busy streets. SMAA smooths edges cheaply; TAA also "
            @"steadies wires, fences and leaves. Relaunch the app after changing Performance overlay.";
   // An episode's folder the game will not take, if the game's folder
-  // (main.cpp: Documents/game) has one.
+  // contains one.
   if (s == kExtrasSection)
-    return EpisodesNote([NSHomeDirectory() stringByAppendingPathComponent:@"Documents/game"]);
+    return EpisodesNote(IosGameRoot());
   return nil;
 }
 

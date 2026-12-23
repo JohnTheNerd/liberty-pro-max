@@ -38,8 +38,8 @@
 #endif
 #if TARGET_OS_IOS || TARGET_OS_TV
 // iPad, iPhone and Apple TV: SDL owns UIKit's startup and calls main (SDL_main) on
-// the main thread. The game's files are in <data>/game (copied there with
-// devicectl: too big for the bundle), what the game writes (the C: drive,
+// the main thread. The game's files come from the app or <data>/game.
+// What the game writes (the C: drive,
 // the saves, the settings) below <data>/gtaiv, the log to <data>/log.txt.
 // <data> is Documents on the iPad; Library/Caches on Apple TV, which has no
 // Documents (the system empties Caches only when its storage runs out).
@@ -72,6 +72,7 @@ void RunLauncherIfWanted(int argc, char** argv);
 void RunIosLauncher(std::vector<std::string>* launcher_args);
 bool IosPhoneDisplay(std::string* modes);
 #if !TARGET_OS_TV
+std::string IosGameDirectory();  // launcher_ios.mm
 void GtaivTouchStart();  // touch_ios.mm
 #endif
 #endif
@@ -207,7 +208,11 @@ int main(int argc, char** argv) {
       std::setvbuf(stderr, nullptr, _IOLBF, 0);
     }
     setenv("XDG_DATA_HOME", docs.c_str(), 0);
+#if TARGET_OS_TV
     game_dir = docs + "/game";
+#else
+    game_dir = IosGameDirectory();
+#endif
     chdir(docs.c_str());
   }
   // What the Mac's launcher would set: the Metal renderer, SMAA, vsync (60

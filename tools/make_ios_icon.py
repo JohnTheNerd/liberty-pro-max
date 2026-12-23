@@ -11,6 +11,22 @@ from collections import deque
 from PIL import Image, ImageDraw, ImageFilter
 
 game, out = sys.argv[1], sys.argv[2]
+
+# Prefer the user's local artwork for iOS. Keep the source unchanged and
+# provide the asset catalog with the required square opaque rendition.
+local_icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'icon.png')
+if os.path.isfile(local_icon) and not any(a.startswith('--mac') for a in sys.argv[3:]):
+    os.makedirs(out, exist_ok=True)
+    with Image.open(local_icon) as source:
+        artwork = source.convert('RGBA')
+    scale = 1024 / max(artwork.size)
+    size = tuple(max(1, round(side * scale)) for side in artwork.size)
+    artwork = artwork.resize(size, Image.Resampling.LANCZOS)
+    icon = Image.new('RGB', (1024, 1024), 'black')
+    icon.paste(artwork, ((1024 - size[0]) // 2, (1024 - size[1]) // 2), artwork)
+    icon.save(os.path.join(out, 'icon1024.png'))
+    sys.exit(0)
+
 tex = os.path.join(out, 'loadingscreens')
 subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), 'wtd_extract.py'),
                 os.path.join(game, 'pc/textures/loadingscreens.wtd'), tex], check=True, capture_output=True)
