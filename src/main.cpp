@@ -36,6 +36,9 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <TargetConditionals.h>
 #endif
+#if TARGET_OS_IOS
+#include "ios_backups.h"
+#endif
 #if TARGET_OS_IOS || TARGET_OS_TV
 // iPad, iPhone and Apple TV: SDL owns UIKit's startup and calls main (SDL_main) on
 // the main thread. The game's files are in <data>/game (copied there with
@@ -446,6 +449,9 @@ int main(int argc, char** argv) {
 #if defined(__APPLE__) && !TARGET_OS_TV
   // The newest saves from iCloud before the game reads any (save_cloud.mm).
   GtaivCloudSavesStart();
+#if TARGET_OS_IOS
+  PCBackupStart();
+#endif
 #endif
   return recomp::RunProcess(game, exe, game_dir, command_line);
 }

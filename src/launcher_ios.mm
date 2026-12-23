@@ -18,6 +18,8 @@
 #include "launcher_options.h"
 #if !TARGET_OS_TV
 #include "launcher_shader_preparation.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import "ios_backups.h"
 #endif
 
 namespace {
@@ -108,7 +110,7 @@ bool g_play = false;
 @interface LpmAchievements : UIViewController <UITableViewDataSource, UITableViewDelegate>
 @end
 
-@interface LpmLauncher : UIViewController <UITableViewDataSource, UITableViewDelegate>
+@interface LpmLauncher : UIViewController <UITableViewDataSource, UITableViewDelegate, UIDocumentPickerDelegate>
 @property(strong) UITableView* table;
 @property(strong) LpmShaderPreparation* shaderPreparation;
 @property(strong) LpmShaderProgress* shaderProgress;
@@ -119,7 +121,7 @@ bool g_play = false;
 }
 
 // (kShaders is not shown: FixShown.)
-typedef NS_ENUM(NSInteger, LpmSection) { kGame, kExtrasSection, kGraphics, kFixesSection, kSectionCount, kShaders };
+typedef NS_ENUM(NSInteger, LpmSection) { kGame, kExtrasSection, kGraphics, kFixesSection, kBackups, kSectionCount, kShaders };
 
 - (instancetype)init {
   if ((self = [super init])) _d = NSUserDefaults.standardUserDefaults;
@@ -199,6 +201,7 @@ typedef NS_ENUM(NSInteger, LpmSection) { kGame, kExtrasSection, kGraphics, kFixe
 
 - (NSString*)tableView:(UITableView*)t titleForHeaderInSection:(NSInteger)s {
   switch (s) {
+    case kBackups: return @"PC save backups";
     case kGame: return @"Game";
     case kExtrasSection: return @"Extras";
     case kGraphics: return @"Graphics";
@@ -211,6 +214,9 @@ typedef NS_ENUM(NSInteger, LpmSection) { kGame, kExtrasSection, kGraphics, kFixe
   if (s == kGraphics)
     return @"Lower resolutions keep 60 fps steadier in busy streets. SMAA smooths edges cheaply; TAA also "
            @"steadies wires, fences and leaves. Relaunch the app after changing Performance overlay.";
+  if (s == kBackups)
+    return @"iCloud sync runs separately when available. Files keeps the last 20 snapshots of changed PC saves. "
+           @"Choose a folder on your NAS or in iCloud Drive. Disconnecting leaves existing backups in place.";
   // An episode's folder the game will not take, if the game's folder
   // (main.cpp: Documents/game) has one.
   if (s == kExtrasSection)
@@ -251,6 +257,7 @@ static NSArray* GraphicsRows() {
     case kExtrasSection: return ExtraCount() + 1;  // the last row opens the list
     case kGraphics: return GraphicsRows().count;
     case kFixesSection: return ShownFixCount();
+    case kBackups: return PCBackupConfigured() ? 3 : 1;
     default: return std::size(kShaderChoices);
   }
 }
@@ -261,6 +268,15 @@ static NSInteger AaSegment(NSInteger v) { return v == 1 ? 1 : v == 3 ? 2 : 0; }
 static NSInteger AaValue(NSInteger seg) { return seg == 1 ? 1 : seg == 2 ? 3 : 0; }
 
 - (UITableViewCell*)tableView:(UITableView*)t cellForRowAtIndexPath:(NSIndexPath*)ip {
+  if (ip.section == kBackups) {
+    UITableViewCell* cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    cell.textLabel.text = ip.row == 0 ? (PCBackupConfigured() ? @"Reconnect or change folder" : @"Choose backup folder")
+                                      : ip.row == 1 ? @"Back up now" : @"Disconnect folder";
+    if (!ip.row) cell.detailTextLabel.text = PCBackupStatus();
+    cell.detailTextLabel.numberOfLines = 0;
+    cell.textLabel.textColor = ip.row == 2 ? UIColor.systemRedColor : UIColor.systemBlueColor;
+    return cell;
+  }
   if (ip.section == kGame && ip.row == NSInteger(GameRows().count)) {
     UITableViewCell* cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
     cell.textLabel.text = @"Compile Shaders";
@@ -377,6 +393,17 @@ static NSInteger AaValue(NSInteger seg) { return seg == 1 ? 1 : seg == 2 ? 3 : 0
     [_d setInteger:seg.selectedSegmentIndex forKey:key];
 }
 
+- (void)backupTo:(NSURL*)url disconnect:(BOOL)disconnect {
+  __weak LpmLauncher* weak = self;
+  PCBackupRequest(url, disconnect, ^{
+    [weak.table reloadSections:[NSIndexSet indexSetWithIndex:kBackups] withRowAnimation:UITableViewRowAnimationNone];
+  });
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController*)picker didPickDocumentsAtURLs:(NSArray<NSURL*>*)urls {
+  if (urls.firstObject) [self backupTo:urls.firstObject disconnect:NO];
+}
+
 - (void)updateShaderPreparation {
   NSIndexPath* ip = [NSIndexPath indexPathForRow:GameRows().count inSection:kGame];
   if (self.table && (!self.shaderProgress || !self.shaderPreparation.running))
@@ -398,6 +425,17 @@ static NSInteger AaValue(NSInteger seg) { return seg == 1 ? 1 : seg == 2 ? 3 : 0
 }
 - (void)tableView:(UITableView*)table didSelectRowAtIndexPath:(NSIndexPath*)ip {
   [table deselectRowAtIndexPath:ip animated:YES];
+  if (ip.section == kBackups) {
+    if (ip.row == 0) {
+      UIDocumentPickerViewController* picker = [[UIDocumentPickerViewController alloc]
+          initForOpeningContentTypes:@[UTTypeFolder] asCopy:NO];
+      picker.delegate = self;
+      [self presentViewController:picker animated:YES completion:nil];
+    } else {
+      [self backupTo:nil disconnect:ip.row == 2];
+    }
+    return;
+  }
   if (ip.section == kExtrasSection && ip.row == ExtraCount()) {
     LpmAchievements* list = [LpmAchievements new];
     list.modalPresentationStyle = UIModalPresentationPageSheet;
