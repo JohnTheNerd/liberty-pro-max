@@ -98,6 +98,19 @@ int main() {
     [@"ready\n" writeToFile:status atomically:YES encoding:NSUTF8StringEncoding error:nil];
     check(!MobileTransferInProgress(install),"completed transfer allows Play");
     [NSFileManager.defaultManager removeItemAtPath:install error:nil];
+    [d setInteger:2 forKey:kMetalFXScaleKey];
+    for (NSInteger mode : {2, 4, 5, 6, 5}) {
+      [d setInteger:mode forKey:kAntiAliasingKey];
+      ApplyOptions(d);
+      const char* frames = getenv("RECOMP_PC_FRAMES");
+      check(frames && !strcmp(frames, mode == 6 ? "1" : "0"), "only the 2x choice enables frame generation");
+      const char* filter = getenv("RECOMP_UPSCALER");
+      const char* scale = getenv("RECOMP_RENDER_SCALE");
+      check(filter && !strcmp(filter, mode == 2 ? "metalfx" : mode == 4 ? "metalfx-spatial" : "bicubic"),
+            "scene filter reaches the renderer");
+      check(scale && !strcmp(scale, "0.58"), "scale reaches the renderer");
+    }
+    [d removePersistentDomainForName:suite];
     return failures ? 1 : 0;
   }
 }

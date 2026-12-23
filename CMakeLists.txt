@@ -31,6 +31,24 @@ set(RECOMP_LTO ON CACHE BOOL "ThinLTO of lifted code")
 set(RECOMP_SSE_HOST ON CACHE BOOL "Host SSE arithmetic in lifted code")
 add_subdirectory("${X86RECOMP_DIR}" x86recomp)
 
+# Keep the pinned runtime checkout pristine. Only the iPhone/iPad build
+# compiles this Metal backend with scene filtering.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  set(metal_source "${X86RECOMP_DIR}/src/runtime/gfx/metal_device.mm")
+  set(metal_patch "${CMAKE_CURRENT_SOURCE_DIR}/port/ios/bicubic.patch")
+  set(metal_ios "${CMAKE_CURRENT_BINARY_DIR}/metal_ios.mm")
+  add_custom_command(OUTPUT "${metal_ios}"
+    COMMAND /usr/bin/patch -s -f -F 0 -o "${metal_ios}.tmp" "${metal_source}" "${metal_patch}"
+    COMMAND "${CMAKE_COMMAND}" -E rename "${metal_ios}.tmp" "${metal_ios}"
+    DEPENDS "${metal_source}" "${metal_patch}" VERBATIM)
+  add_custom_target(ios_metal_source DEPENDS "${metal_ios}")
+  add_dependencies(recomp_gfx ios_metal_source)
+  set_source_files_properties("${metal_source}" TARGET_DIRECTORY recomp_gfx PROPERTIES HEADER_FILE_ONLY ON)
+  set_source_files_properties("${metal_ios}" TARGET_DIRECTORY recomp_gfx PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-std=c++20")
+  target_sources(recomp_gfx PRIVATE "${metal_ios}")
+  target_include_directories(recomp_gfx PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/port/ios")
+endif()
+
 # The game: runtime + HLE + lifted code (generated/, produced by
 # recomp_lift from the user's own install; see README.md).
 recomp_add_lifted(gtaiv_lifted "${CMAKE_CURRENT_SOURCE_DIR}/generated")
@@ -102,6 +120,7 @@ if(TARGET gtaiv_lifted)
     else()
       target_sources(gtaiv PRIVATE src/launcher_ios.mm)
       set_source_files_properties(src/launcher_ios.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+      target_link_libraries(gtaiv PRIVATE "-framework Metal" "-framework MetalFX")
     endif()
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "tvOS")  # saves through iCloud Drive (tvOS has none)
       target_sources(gtaiv PRIVATE src/save_cloud.mm src/touch_ios.mm)
@@ -316,6 +335,12 @@ if(GTAIV_TESTS AND NOT RECOMP_IOS)
     add_test(NAME python_tools COMMAND ${Python3_EXECUTABLE} -m unittest discover -s ${CMAKE_SOURCE_DIR}/tests)
   endif()
   if(APPLE)
+    add_executable(gtaiv_iphone_frames_test tests/iphone_frames_test.mm)
+    target_include_directories(gtaiv_iphone_frames_test PRIVATE port/ios)
+    target_compile_options(gtaiv_iphone_frames_test PRIVATE -fobjc-arc -std=c++20)
+    target_link_libraries(gtaiv_iphone_frames_test PRIVATE "-framework Foundation" "-framework Metal" "-framework MetalFX")
+    add_test(NAME iphone_frames COMMAND gtaiv_iphone_frames_test)
+    set_tests_properties(iphone_frames PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
     add_executable(gtaiv_launcher_options_test tests/launcher_options_test.mm)
     target_include_directories(gtaiv_launcher_options_test PRIVATE src)
     target_compile_options(gtaiv_launcher_options_test PRIVATE -fobjc-arc)

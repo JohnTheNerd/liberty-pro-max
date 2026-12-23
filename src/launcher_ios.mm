@@ -5,6 +5,7 @@
 // options go into the environment and the game starts in this process.
 
 #import <UIKit/UIKit.h>
+#import <MetalFX/MetalFX.h>
 
 #include <TargetConditionals.h>
 
@@ -21,6 +22,17 @@
 #endif
 
 namespace {
+
+bool SupportsFrames() {
+  static const bool supported = []() -> bool {
+    if (@available(iOS 26.0, *)) {
+      id<MTLDevice> gpu = MTLCreateSystemDefaultDevice();
+      return gpu && [MTLFXFrameInterpolatorDescriptor supportsDevice:gpu];
+    }
+    return false;
+  }();
+  return supported;
+}
 
 // The game's resolution (its -width/-height) and frame limit.
 NSString* const kIosResolutionKey = @"IosResolution";  // index into Resolutions()
@@ -209,8 +221,8 @@ typedef NS_ENUM(NSInteger, LpmSection) { kGame, kExtrasSection, kGraphics, kFixe
 
 - (NSString*)tableView:(UITableView*)t titleForFooterInSection:(NSInteger)s {
   if (s == kGraphics)
-    return @"Lower resolutions keep 60 fps steadier in busy streets. SMAA smooths edges cheaply; TAA also "
-           @"steadies wires, fences and leaves. Relaunch the app after changing Performance overlay.";
+    return @"Resolution sets the output size. Scene scale applies to MetalFX Temporal, MetalFX Spatial and Bicubic. "
+           @"Bicubic + 2× Frames is experimental. Set the game limit to 30 to target 60 shown.";
   // An episode's folder the game will not take, if the game's folder
   // (main.cpp: Documents/game) has one.
   if (s == kExtrasSection)
@@ -234,7 +246,8 @@ static NSArray* GraphicsRows() {
   for (const Resolution& r : Resolutions()) [res addObject:r.title];
   return @[
     @[ @"Resolution", kIosResolutionKey, res ],
-    @[ @"Anti-aliasing", kAntiAliasingKey, @[ @"Off", @"SMAA", @"TAA" ] ],
+    @[ @"Scene filter", kAntiAliasingKey, @[ @"Off", @"SMAA", @"MetalFX Temporal", @"TAA", @"MetalFX Spatial", @"Bicubic", @"Bicubic + 2× Frames" ] ],
+    @[ @"Scene scale", kMetalFXScaleKey, @[ @"100%", @"67%", @"58%", @"50%" ] ],
     @[ @"Sharpening", kTaaSharpeningKey, @[ @"Off", @"Low", @"Medium", @"High" ] ],
     @[ @"Console gamma", kConsoleGammaKey, @[ @"Off", @"Xbox 360", @"PS3" ] ],
     @[ @"Frame limit", kIosFrameLimitKey, @[ @"60", @"40", @"30", @"Off" ] ],
@@ -254,11 +267,6 @@ static NSArray* GraphicsRows() {
     default: return std::size(kShaderChoices);
   }
 }
-
-// The anti-aliasing control's segment for the stored value (0 off, 1 SMAA,
-// 3 TAA on the Mac's scale) and back.
-static NSInteger AaSegment(NSInteger v) { return v == 1 ? 1 : v == 3 ? 2 : 0; }
-static NSInteger AaValue(NSInteger seg) { return seg == 1 ? 1 : seg == 2 ? 3 : 0; }
 
 - (UITableViewCell*)tableView:(UITableView*)t cellForRowAtIndexPath:(NSIndexPath*)ip {
   if (ip.section == kGame && ip.row == NSInteger(GameRows().count)) {
@@ -340,9 +348,30 @@ static NSInteger AaValue(NSInteger seg) { return seg == 1 ? 1 : seg == 2 ? 3 : 0
     cell.textLabel.text = row[0];
     key = row[1];
     items = row[2];
-    value = [key isEqualToString:kAntiAliasingKey] ? AaSegment([_d integerForKey:key])
-            : [key isEqualToString:kHudKey]       ? ([_d boolForKey:key] ? 1 : 0)
-                                                  : [_d integerForKey:key];
+    value = [_d integerForKey:key];
+    if ([key isEqualToString:kAntiAliasingKey]) {
+      UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
+      NSMutableArray* actions = [NSMutableArray array];
+      __weak LpmLauncher* weak = self;
+      for (NSInteger i = 0; i < NSInteger(items.count); ++i) {
+        UIAction* action = [UIAction actionWithTitle:items[i] image:nil identifier:nil handler:^(UIAction*) {
+          LpmLauncher* controller = weak;
+          if (!controller) return;
+          [controller->_d setInteger:i forKey:key];
+          [controller.table reloadSections:[NSIndexSet indexSetWithIndex:kGraphics] withRowAnimation:UITableViewRowAnimationNone];
+        }];
+        if (i == 6 && !SupportsFrames()) action.attributes = UIMenuElementAttributesDisabled;
+        action.state = i == value ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [actions addObject:action];
+      }
+      [button setTitle:items[std::clamp<NSInteger>(value, 0, items.count - 1)] forState:UIControlStateNormal];
+      button.menu = [UIMenu menuWithChildren:actions];
+      button.showsMenuAsPrimaryAction = YES;
+      button.accessibilityIdentifier = key;
+      [button sizeToFit];
+      cell.accessoryView = button;
+      return cell;
+    }
   } else {
     const ShaderChoice& sc = kShaderChoices[ip.row];
     cell.textLabel.text = [sc.title stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@":"]];
@@ -353,8 +382,8 @@ static NSInteger AaValue(NSInteger seg) { return seg == 1 ? 1 : seg == 2 ? 3 : 0
   UISegmentedControl* seg = [[UISegmentedControl alloc] initWithItems:items];
   seg.selectedSegmentIndex = std::clamp<NSInteger>(value, 0, NSInteger(items.count) - 1);
   seg.accessibilityIdentifier = key;
-  // Sharpening follows TAA only here (no MetalFX on the iPad): greyed with
-  // the others.
+  const NSInteger aa = [_d integerForKey:kAntiAliasingKey];
+  if ([key isEqualToString:kMetalFXScaleKey]) seg.enabled = aa == 2 || aa == 4 || aa == 5 || aa == 6;
   if ([key isEqualToString:kTaaSharpeningKey]) seg.enabled = SharpeningApplies([_d integerForKey:kAntiAliasingKey]);
   [seg addTarget:self action:@selector(segmented:) forControlEvents:UIControlEventValueChanged];
   [seg sizeToFit];
@@ -368,10 +397,7 @@ static NSInteger AaValue(NSInteger seg) { return seg == 1 ? 1 : seg == 2 ? 3 : 0
 
 - (void)segmented:(UISegmentedControl*)seg {
   NSString* key = seg.accessibilityIdentifier;
-  if ([key isEqualToString:kAntiAliasingKey]) {
-    [_d setInteger:AaValue(seg.selectedSegmentIndex) forKey:key];
-    [self.table reloadSections:[NSIndexSet indexSetWithIndex:kGraphics] withRowAnimation:UITableViewRowAnimationNone];
-  } else if ([key isEqualToString:kHudKey])
+  if ([key isEqualToString:kHudKey])
     [_d setBool:seg.selectedSegmentIndex == 1 forKey:key];
   else
     [_d setInteger:seg.selectedSegmentIndex forKey:key];
@@ -659,6 +685,8 @@ void RunIosLauncher(std::vector<std::string>* launcher_args) {
       [d setBool:YES forKey:@"IosDefaultsV2"];
     }
     ApplyLauncherHud(d);
+    if ([d integerForKey:kAntiAliasingKey] == 6 && !SupportsFrames())
+      [d setInteger:5 forKey:kAntiAliasingKey];
 
     // The app's window scene (SDL's UIKit startup may connect it a moment
     // after calling main); a window outside a scene is never shown.
