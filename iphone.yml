@@ -1,0 +1,150 @@
+name: LibertyPC
+options:
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: false
+  defaultConfig: Release
+configs:
+  Debug: debug
+  Release: release
+fileGroups:
+  - port/ios
+  - iphone.yml
+  - docs/iphone-pc.md
+targets:
+  LibertyPC:
+    type: application
+    platform: iOS
+    configFiles:
+      Debug: out/iphone/Local.xcconfig
+      Release: out/iphone/Local.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(LPM_BUNDLE_ID)"
+        PRODUCT_NAME: LibertyPC
+        INFOPLIST_FILE: port/ios/Info-Xcode.plist
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: port/ios/LibertyProMax.entitlements
+        SUPPORTED_PLATFORMS: iphoneos
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CLANG_CXX_LANGUAGE_STANDARD: gnu++20
+        CLANG_ENABLE_OBJC_ARC: YES
+        GCC_OPTIMIZATION_LEVEL: 2
+        GCC_PREPROCESSOR_DEFINITIONS: "$(inherited) NDEBUG=1 gtaiv_EXPORTS=1"
+        GCC_SYMBOLS_PRIVATE_EXTERN: NO
+        DEAD_CODE_STRIPPING: NO
+        DEBUG_INFORMATION_FORMAT: dwarf
+        COMPILER_INDEX_STORE_ENABLE: NO
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+        OTHER_LDFLAGS: "$(inherited) -flto=thin -Wl,-cache_path_lto,$(PROJECT_DIR)/out/apple/build-ios/lto-cache"
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/out/apple/build-ios/x86recomp"
+          - "$(SRCROOT)/out/apple/prefix-ios/lib"
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/src"
+          - "$(SRCROOT)/generated"
+          - "$(SRCROOT)/vendor/x86recomp/src"
+          - "$(SRCROOT)/out/apple/prefix-ios/include"
+    sources:
+      - path: src
+        excludes:
+          - launcher_mac.mm
+          - save_sync_mac.mm
+          - launcher_tvos.mm
+          - achievement_overlay.mm
+          - native.cpp
+          - "*.inc"
+      # Auto-translated guest registers are often unused in the generated includes.
+      - path: src/native.cpp
+        compilerFlags: "-Wno-unused-variable"
+      - path: src/achievement_overlay.mm
+        compilerFlags: "-fno-objc-arc"
+      - path: generated
+        includes: ["*.cpp"]
+        compilerFlags: &liftedFlags "-DRECOMP_SSE_HOST -O2 -g0 -fno-strict-aliasing -fnon-call-exceptions -fno-stack-protector -ffp-contract=off -fno-fast-math -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -mcpu=apple-m1 -flto=thin -w"
+      # Register generated/table.cpp with the runtime before SDL_main.
+      - path: vendor/x86recomp/src/runtime/lifted_table.cpp
+        compilerFlags: *liftedFlags
+      - path: out/iphone/game
+        type: folder
+        buildPhase: resources
+      - path: out/iphone/Assets.xcassets
+      - path: out/iphone/LauncherLogo.png
+    dependencies:
+      - sdk: libz.tbd
+      - sdk: Foundation.framework
+      - sdk: UIKit.framework
+      - sdk: AudioToolbox.framework
+      - sdk: CoreText.framework
+      - sdk: CoreFoundation.framework
+      - sdk: CoreVideo.framework
+      - sdk: CoreMedia.framework
+      - sdk: CoreGraphics.framework
+      - sdk: Metal.framework
+      - sdk: MetalFX.framework
+      - sdk: QuartzCore.framework
+      - sdk: UniformTypeIdentifiers.framework
+      - framework: out/apple/build-ios/x86recomp/librecomp_audio.dylib
+        embed: true
+        codeSign: true
+      - framework: out/apple/build-ios/x86recomp/librecomp_bink.dylib
+        embed: true
+        codeSign: true
+      - framework: out/apple/build-ios/x86recomp/librecomp_d3d9.dylib
+        embed: true
+        codeSign: true
+      - framework: out/apple/build-ios/x86recomp/librecomp_dbghelp.dylib
+        embed: true
+        codeSign: true
+      - framework: out/apple/build-ios/x86recomp/librecomp_dinput8.dylib
+        embed: true
+        codeSign: true
+      - framework: out/apple/build-ios/x86recomp/librecomp_dsound.dylib
+        embed: true
+        codeSign: true
+      - framework: out/apple/build-ios/x86recomp/librecomp_gfx.dylib
+        embed: true
+        codeSign: true
+      - framework: out/apple/build-ios/x86recomp/librecomp_hlsl.dylib
+        embed: true
+        codeSign: true
+      - framework: out/apple/build-ios/x86recomp/librecomp_image.dylib
+        embed: true
+        codeSign: true
+      - framework: out/apple/build-ios/x86recomp/librecomp_mss32.dylib
+        embed: true
+        codeSign: true
+      - framework: out/apple/build-ios/x86recomp/librecomp_runtime.dylib
+        embed: true
+        codeSign: true
+      - framework: out/apple/build-ios/x86recomp/librecomp_wmvcore.dylib
+        embed: true
+        codeSign: true
+      - framework: out/apple/build-ios/x86recomp/librecomp_x87.dylib
+        embed: true
+        codeSign: true
+      - framework: out/apple/build-ios/x86recomp/librecomp_xinput.dylib
+        embed: true
+        codeSign: true
+      - framework: out/apple/build-ios/x86recomp/librecomp_xlive.dylib
+        embed: true
+        codeSign: true
+      - framework: out/apple/prefix-ios/lib/libSDL3.0.dylib
+        embed: true
+        codeSign: true
+schemes:
+  LibertyPC:
+    build:
+      targets:
+        LibertyPC: all
+    run:
+      config: Release
+      debugEnabled: true
+    profile:
+      config: Release

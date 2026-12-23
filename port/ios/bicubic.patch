@@ -1,0 +1,415 @@
+--- metal_device.mm
++++ metal_device.mm
+@@ -33,6 +33,8 @@
+ #import <QuartzCore/CAMetalLayer.h>
+ #import <QuartzCore/QuartzCore.h>
+ #import <MetalFX/MetalFX.h>
++#include "frame_generation.h"
++#import "game_display.h"
+ #if TARGET_OS_OSX
+ #import <AppKit/AppKit.h>
+ #else
+@@ -312,9 +314,45 @@
+   o.uv = mix(r[1].xy, r[1].zw, t);
+   return o;
+ }
++float4 pc_bicubic(texture2d<float> tex, sampler s, float2 uv) {
++    // Catmull-Rom. Merge the two positive inner weights on each axis
++    // into one linear sample. Used for real and intermediate scenes.
++    float2 size = float2(tex.get_width(), tex.get_height());
++    float2 p = uv * size - 0.5f;
++    float2 base = floor(p) + 0.5f;
++    float2 f = fract(p);
++    float2 left = -0.5f * f * (1.0f - f) * (1.0f - f);
++    float2 right = -0.5f * f * f * (1.0f - f);
++    float2 middle = 1.0f - left - right;
++    float2 offset = f * (0.5f + f * (2.0f - 1.5f * f)) / middle;
++    float2 a = (base - 1.0f) / size;
++    float2 b = (base + offset) / size;
++    float2 c = (base + 2.0f) / size;
++    float4 x = left.x * tex.sample(s, a, level(0.0f))
++             + middle.x * tex.sample(s, float2(b.x, a.y), level(0.0f))
++             + right.x * tex.sample(s, float2(c.x, a.y), level(0.0f));
++    float4 y = left.x * tex.sample(s, float2(a.x, b.y), level(0.0f))
++             + middle.x * tex.sample(s, b, level(0.0f))
++             + right.x * tex.sample(s, float2(c.x, b.y), level(0.0f));
++    float4 z = left.x * tex.sample(s, float2(a.x, c.y), level(0.0f))
++             + middle.x * tex.sample(s, float2(b.x, c.y), level(0.0f))
++             + right.x * tex.sample(s, c, level(0.0f));
++    return saturate(left.y * x + middle.y * y + right.y * z);
++}
+ fragment float4 quad_fs(QuadOut in [[stage_in]], texture2d<float> tex [[texture(0)]],
+                         sampler s [[sampler(0)]], constant float4* r [[buffer(0)]]) {
++  if (r[2].w > 0.0f) return pc_bicubic(tex, s, in.uv);
+   return tex.sample(s, in.uv, level(r[2].x));
++}
++// Keep the game's post-composite pixels at full resolution. Use the real
++// frame for changed pixels, including translucent HUD, fades and menus.
++fragment float4 pc_frame_fs(QuadOut in [[stage_in]], texture2d<float> finalColor [[texture(0)]],
++                            texture2d<float> scene [[texture(1)]], texture2d<float> middle [[texture(2)]],
++                            sampler s [[sampler(0)]], constant float4* r [[buffer(0)]]) {
++  float3 real = finalColor.sample(s, in.uv, level(0.0f)).rgb;
++  float3 clean = scene.sample(s, in.uv, level(0.0f)).rgb;
++  float3 color = any(abs(real - clean) > (0.5f / 255.0f)) ? real : pc_bicubic(middle, s, in.uv).rgb;
++  return float4(output_curve(color, r[2].y, r[2].z), 1);
+ }
+ // quad_fs through output_curve (output_curve.h): r[2].y its mode, r[2].z
+ // its exponent.
+@@ -502,7 +540,7 @@
+
+ constexpr uint32_t kClearVs = 0x80000001, kClearPs = 0x80000002;
+ constexpr uint32_t kQuadVs = 0x80000003, kQuadPs = 0x80000004;
+-constexpr uint32_t kQuadCurvePs = 0x80000005;
++constexpr uint32_t kQuadCurvePs = 0x80000005, kPCFramePs = 0x80000008;
+ constexpr uint32_t kQuadHdrPs = 0x80000006, kQuadAlphaHdrPs = 0x80000007;
+
+ class MetalDevice final : public Device {
+@@ -518,6 +556,8 @@
+         return false;
+       }
+       queue_ = [dev_ newCommandQueue];
++      // SDL's UIKit controller uses this flag for prefersStatusBarHidden.
++      SDL_SetWindowBordered(window_, false);
+       view_ = SDL_Metal_CreateView(window_);
+       if (!view_) {
+         WarnF("gfx: SDL_Metal_CreateView: %s\n", SDL_GetError());
+@@ -557,6 +597,11 @@
+         layer_.maximumDrawableCount = std::clamp(std::atoi(e), 2, 3);
+       else
+         layer_.maximumDrawableCount = 3;
++      const char* external = std::getenv("RECOMP_EXTERNAL_DISPLAY");
++      if (external && *external == '1') {
++        display_ = [LPMGameDisplay new];
++        [display_ startWithLayer:layer_];
++      }
+       // Constant buffers' offset alignment: 256 bytes on Mac GPUs, less on
+       // Apple's.
+       uniform_align_ = [dev_ supportsFamily:MTLGPUFamilyApple1] ? 16 : 256;
+@@ -588,7 +633,7 @@
+       MakeSpareChunks(kSlots);
+
+       NSError* err = nil;
+-      id<MTLLibrary> lib = [dev_ newLibraryWithSource:@((std::string(kOutputCurveMsl) + kAutoHdrMsl + kInternalMsl + kRcasMsl).c_str())
++      id<MTLLibrary> lib = [dev_ newLibraryWithSource:@((std::string(kOutputCurveMsl) + kAutoHdrMsl + kInternalMsl + kPCFrameMotion + kRcasMsl).c_str())
+                                                 options:nil
+                                                   error:&err];
+       if (!lib) FatalF("gfx: the device's own shaders: %s", err.localizedDescription.UTF8String);
+@@ -613,8 +658,15 @@
+         if (!std::strcmp(u, "metalfx")) upscaler_ = Upscaler::MetalFX;
+         else if (!std::strcmp(u, "taa")) upscaler_ = Upscaler::Taa;
+         else if (!std::strcmp(u, "smaa")) upscaler_ = Upscaler::Smaa;
++        else if (!std::strcmp(u, "bicubic")) upscaler_ = Upscaler::Bicubic;
+         else if (!std::strcmp(u, "bilinear")) upscaler_ = Upscaler::Bilinear;
+         else if (!std::strcmp(u, "metalfx-spatial")) upscaler_ = Upscaler::MetalFXSpatial;
++      }
++      if (const char* fg = std::getenv("RECOMP_PC_FRAMES")) {
++        if (@available(iOS 26.0, macOS 26.0, *))
++          frames_on_ = *fg == '1' && upscaler_ == Upscaler::Bicubic && !hdr_.on && !link_on_ &&
++                       [MTLFXFrameInterpolatorDescriptor supportsDevice:dev_];
++        if (*fg == '1' && !frames_on_) WarnF("frames: using regular Bicubic (unsupported configuration)\n");
+       }
+       // RECOMP_SHARPNESS=0..1 (default 0.5): sharpening (RCAS, rcas.h)
+       // after TAA and after either MetalFX upscale, before the HUD (0:
+@@ -658,13 +710,14 @@
+         std::fprintf(stderr, "gfx: scene at %.2f of the back buffer, then %s\n", render_scale_,
+                      upscaler_ == Upscaler::MetalFX ? "MetalFX (temporal)"
+                      : upscaler_ == Upscaler::MetalFXSpatial ? "SMAA and MetalFX (spatial)"
++                     : upscaler_ == Upscaler::Bicubic ? "Catmull-Rom bicubic"
+                      : upscaler_ == Upscaler::Taa   ? "TAA"
+                      : upscaler_ == Upscaler::Smaa  ? "SMAA 1x"
+                                                     : "bilinear filtering");
+       for (auto [sid, name] : {std::pair{kClearVs, "clear_vs"}, {kClearPs, "clear_fs"},
+                                {kQuadVs, "quad_vs"}, {kQuadPs, "quad_fs"},
+                                {kQuadCurvePs, "quad_curve_fs"}, {kQuadHdrPs, "quad_hdr_fs"},
+-                               {kQuadAlphaHdrPs, "quad_alpha_hdr_fs"}}) {
++                               {kQuadAlphaHdrPs, "quad_alpha_hdr_fs"}, {kPCFramePs, "pc_frame_fs"}}) {
+         Shader s;
+         s.fn = [lib newFunctionWithName:@(name)];
+         shaders_[sid] = s;
+@@ -819,6 +872,7 @@
+     if (archive_) archive_->Close(2.0);
+     step("the pipeline archive");
+     StopDisplayLink();
++    [display_ stop];
+     if (view_) SDL_Metal_DestroyView(view_);
+   }
+
+@@ -867,6 +921,12 @@
+       std::lock_guard<std::mutex> l(shown_mu_);
+       for (size_t i = 1; i < shown_.size(); i++)
+         if (shown_[i] > shown_[i - 1]) d.push_back((shown_[i] - shown_[i - 1]) * 1e3);
++      if (frames_on_ && shown_.size() >= 2) {
++        const double seconds = shown_.back() - shown_.front();
++        if (seconds > 0) WarnF("frames: %.1f shown fps, %u intermediate frames displayed\n",
++                              double(shown_.size() - 1) / seconds, generated_shown_);
++        generated_shown_ = 0;
++      }
+       if (!shown_.empty()) shown_.erase(shown_.begin(), shown_.end() - 1);
+     }
+     if (d.empty()) return false;
+@@ -978,7 +1038,7 @@
+                     double(a.save_bytes) / 1048576.0, a.add_ms);
+       out += b;
+     }
+-    if (Temporal()) {
++    if (Temporal() || frames_on_) {
+       std::snprintf(b, sizeof b,
+                     "; camera: %llu frames from two draws that agree, %llu from one unconfirmed, %llu none; %llu "
+                     "candidate draws rejected",
+@@ -1686,6 +1746,18 @@
+       const int hdr_mode = upscaler_ == Upscaler::Off || upscaler_ == Upscaler::Smaa ? 2 : hdr_snap_ ? 1 : 0;
+       hdr_snap_ = false;
+       Rec([=, this] {
++        if (frames_on_ && frames_.Take() && frames_.clean.width == bw && frames_.clean.height == bh) {
++          // Commit the first present before acquiring the second drawable.
++          // Even on a two-drawable TV queue, nothing waits for its own commit.
++          Show(shown, bw, bh, 0, scene, hdr_mode, true);
++          if (upload_blit_) [upload_blit_ endEncoding];
++          upload_blit_ = nil;
++          [upload_cb_ commit];
++          frame_head_ = cmd_;
++          [cmd_ commit];
++          cmd_ = [queue_ commandBuffer];
++          [cmd_ enqueue];
++        }
+         Show(shown, bw, bh, t_present, scene, hdr_mode);
+         if (rec) RecordFrame(rec, shown, bw, bh, rec_mask, rec_frame, t_present);
+       });
+@@ -2996,8 +3068,10 @@
+     // the first.
+     const int pm = vs.position_matrix;
+     const float(*matrix)[4] = pm >= 0 && pm <= 252 && d.vs_float ? d.vs_float + pm : nullptr;
+-    jitter_draw_ = Temporal() && pass_.scene && !pass_.low && MetalJitteredDraw(rs_[7], rs_[14], count, matrix);
+-    if (jitter_draw_ && rs_[14] && count > 4 && !have_vp_ && d.vs_float) {
++    const bool cameraDraw = (Temporal() || frames_on_) && pass_.scene && !pass_.low &&
++                            MetalJitteredDraw(rs_[7], rs_[14], count, matrix);
++    jitter_draw_ = Temporal() && cameraDraw;
++    if (cameraDraw && rs_[14] && count > 4 && !have_vp_ && d.vs_float) {
+       if (cam_vote_.Offer(d.vs_float + (rt_world_ >= 0 ? rt_world_ : 0), matrix ? matrix : d.vs_float + 8)) TakeCamera();
+       if (!scene_depth_) scene_depth_ = pass_.depth;
+     }
+@@ -3216,7 +3290,7 @@
+   // (rt_denoise.h, SetRayTracing's StartDenoiser): the scene jittered at
+   // the back buffer's size, as TAA's, and nothing done after the
+   // composite.
+-  enum class Upscaler { Off, Bilinear, MetalFX, MetalFXSpatial, Taa, Smaa, Denoise };
++  enum class Upscaler { Off, Bilinear, Bicubic, MetalFX, MetalFXSpatial, Taa, Smaa, Denoise };
+   // Temporal: the scene is jittered and resolved with its history.
+   bool Temporal() const {
+     return upscaler_ == Upscaler::MetalFX || upscaler_ == Upscaler::Taa || upscaler_ == Upscaler::Denoise;
+@@ -3352,7 +3426,7 @@
+   // Whether the frame has a camera now: the vote's, else (needed before
+   // two draws agreed) its likeliest candidate, unconfirmed.
+   bool HaveCamera() {
+-    if (!have_vp_ && Temporal() && cam_vote_.Settle() != CameraVote::State::None) TakeCamera();
++    if (!have_vp_ && (Temporal() || frames_on_) && cam_vote_.Settle() != CameraVote::State::None) TakeCamera();
+     return have_vp_;
+   }
+
+@@ -6018,11 +6092,26 @@
+         rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+         id<MTLRenderCommandEncoder> e = TimedRender(cmd_, rp, "composite quad");
+         DrawQuad(e, MTLPixelFormatBGRA8Unorm, low, 0, float(lw), float(lh), {0, 0, lw, lh}, float(bw),
+-                 float(bh), {0, 0, bw, bh}, true);
++                 float(bh), {0, 0, bw, bh}, true, {}, upscaler_ == Upscaler::Bicubic);
+         [e endEncoding];
+       });
+     }
+     FogOver();
++    if (frames_on_ && scene_depth_ && HaveCamera()) {
++      double nearZ, farZ;
++      const double y = std::hypot(vp_cur_[1], vp_cur_[5], vp_cur_[9]);
++      if (NearFar(vp_cur_, &nearZ, &farZ) && std::isfinite(farZ) && std::isfinite(y) && y > 0) {
++        PCFrameCamera camera = {};
++        camera.reversed = ReversedDepth(scene_depth_.pixelFormat);
++        camera.reset = CameraMotion(camera.previousClip, camera.reversed);
++        camera.nearZ = float(nearZ);
++        camera.farZ = float(farZ);
++        camera.verticalDegrees = float(std::atan(1.0 / y) * (360.0 / M_PI));
++        camera.seconds = CACurrentMediaTime();
++        __unsafe_unretained id<MTLTexture> z = scene_depth_;
++        Rec([=, this] { frames_.Encode(internal_lib_, cmd_, low, z, back, camera); });
++      }
++    }
+     if (hdr_.on) {
+       hdr_snap_ = true;
+       Rec([=, this] { HdrSnapshot(back); });
+@@ -7302,7 +7391,9 @@
+     }
+     if (upload_blit_) [upload_blit_ endEncoding];
+     upload_blit_ = nil;
+-    [upload_cb_ commit];
++    id<MTLCommandBuffer> head = frame_head_;
++    frame_head_ = nil;
++    if (!head) [upload_cb_ commit];
+     dispatch_semaphore_t sem = frames_free_;
+     // RECOMP_PACE_PRESENT: a frame that showed a drawable frees its slot
+     // when the display shows it (Show), not when the GPU is done, so the
+@@ -7321,7 +7412,11 @@
+       // the part of each command buffer's span not already counted, so
+       // frames whose spans overlap (one queued behind another, a tiled
+       // GPU running two at once) are not counted twice.
+-      const double t = BusyTime(uploads.GPUStartTime, uploads.GPUEndTime) + BusyTime(cb.GPUStartTime, cb.GPUEndTime);
++      const double t = BusyTime(uploads.GPUStartTime, uploads.GPUEndTime) +
++                       (head ? BusyTime(head.GPUStartTime, head.GPUEndTime) : 0.0) +
++                       BusyTime(cb.GPUStartTime, cb.GPUEndTime);
++      if (head.status == MTLCommandBufferStatusError)
++        std::fprintf(stderr, "frames: first command buffer failed: %s\n", head.error.localizedDescription.UTF8String);
+       // The frame log's "g": a presented frame's, with the busy time of the
+       // parts a readback cut off before it, as its "q" line has their
+       // passes (ReportPassTimes); the start and end are this command
+@@ -8839,11 +8934,11 @@
+   // it is one.
+   void DrawQuad(id<MTLRenderCommandEncoder> e, MTLPixelFormat pf, id<MTLTexture> src, int level,
+                 float sw, float sh, const Rect& sr, float dw, float dh, const Rect& dr, bool linear,
+-                const OutputCurve& curve = {}) {
++                const OutputCurve& curve = {}, bool bicubic = false, bool middle = false) {
+     PipeKey k;
+     std::memset(&k, 0, sizeof k);
+     k.vs = kQuadVs;
+-    k.ps = curve.Active() ? kQuadCurvePs : kQuadPs;
++    k.ps = middle ? kPCFramePs : curve.Active() ? kQuadCurvePs : kQuadPs;
+     k.color[0] = uint16_t(pf);
+     k.src = k.src_a = uint8_t(MTLBlendFactorOne);
+     k.dst = k.dst_a = uint8_t(MTLBlendFactorZero);
+@@ -8854,11 +8949,15 @@
+                          float(sr.left) / sw,          float(sr.top) / sh,
+                          float(sr.right) / sw,         float(sr.bottom) / sh,
+                          float(level),                 curve.ShaderMode(),
+-                         curve.exponent,               0};
++                         curve.exponent,               bicubic ? 1.f : 0.f};
+     [e setVertexBytes:r length:sizeof r atIndex:0];
+     [e setFragmentBytes:r length:sizeof r atIndex:0];
+     [e setFragmentTexture:src atIndex:0];
+-    [e setFragmentSamplerState:quad_sampler_[linear ? 1 : 0] atIndex:0];
++    if (middle) {
++      [e setFragmentTexture:frames_.clean atIndex:1];
++      [e setFragmentTexture:frames_.middle atIndex:2];
++    }
++    [e setFragmentSamplerState:quad_sampler_[linear || middle ? 1 : 0] atIndex:0];
+     [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+   }
+
+@@ -8981,29 +9080,38 @@
+   // latency from that call to the display (0: not measured).
+   // hdr_mode: Auto HDR's (quad_hdr_fs's r[2].w), -1 the last frame's.
+   void Show(__unsafe_unretained id<MTLTexture> front, int bw, int bh, double t_present = 0,
+-            bool scene = false, int hdr_mode = -1) {
++            bool scene = false, int hdr_mode = -1, bool middle = false) {
+     if (hdr_mode >= 0) hdr_mode_ = hdr_mode;
+     // (The frame log has an "s" line for every image handed here, shown or
+     // not: a frame that got no drawable is written as dropped, 0, so that a
+     // reader counting them stays in step with the "p" lines when the window
+     // is hidden or covered for a while.)
+-    if (SDL_GetWindowFlags(window_) &
+-        (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED | SDL_WINDOW_OCCLUDED)) {
++    // Keep the target alive through this present even if UIKit disconnects
++    // it mid-frame. Only one layer receives a drawable per image.
++    LPMTVOutput* tv = display_.output;
++    if (!tv && (SDL_GetWindowFlags(window_) &
++        (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED | SDL_WINDOW_OCCLUDED))) {
+       FrameLogLine("s 0");
+       return;
+     }
+     int pw = 0, ph = 0;
+-    SDL_GetWindowSizeInPixels(window_, &pw, &ph);
+-    if (pw <= 0 || ph <= 0) {
+-      FrameLogLine("s 0");
+-      return;
+-    }
+-    if (layer_.drawableSize.width != pw || layer_.drawableSize.height != ph)
+-      layer_.drawableSize = CGSizeMake(pw, ph);
++    if (!tv) {
++      SDL_GetWindowSizeInPixels(window_, &pw, &ph);
++      if (pw <= 0 || ph <= 0) {
++        FrameLogLine("s 0");
++        return;
++      }
++      if (layer_.drawableSize.width != pw || layer_.drawableSize.height != ph)
++        layer_.drawableSize = CGSizeMake(pw, ph);
++    }
+     id<CAMetalDrawable> drawable = nil;
+     // (For the perf line: how long the encoding thread waits here.)
+     const uint64_t wait_t0 = perf_.load(std::memory_order_relaxed) ? NowNs() : 0;
+-    if (link_on_) {
++    if (tv) {
++      drawable = [tv.layer nextDrawable];
++      pw = int(drawable.texture.width);
++      ph = int(drawable.texture.height);
++    } else if (link_on_) {
+       // The display's drawable for its next refresh: wait at most ~3
+       // refreshes (none comes while the window cannot be seen).
+       std::unique_lock<std::mutex> l(link_slot_.mu);
+@@ -9046,25 +9154,28 @@
+                   hdr_mode_);
+     } else {
+       DrawQuad(e, MTLPixelFormatBGRA8Unorm, front, 0, float(bw), float(bh), {0, 0, bw, bh},
+-               float(pw), float(ph), r, !same, output_curve_);
++               float(pw), float(ph), r, !same, output_curve_, false, middle);
+     }
+     int lw = 0, lh = 0;
+-    SDL_GetWindowSize(window_, &lw, &lh);
+-    const float scale = lw > 0 ? std::max(1.f, float(pw) / float(lw)) : 1.f;
++    if (!tv) SDL_GetWindowSize(window_, &lw, &lh);
++    const float scale = tv ? std::max(1.f, float(ph) / 720.f) : lw > 0 ? std::max(1.f, float(pw) / float(lw)) : 1.f;
+     DrawAchievementOverlay(e, pw, ph, scale, scene);
+     [e endEncoding];
+     // When the display really showed it (what Metal's HUD graphs).
+     std::mutex* mu = &shown_mu_;
+     std::vector<double>* shown = &shown_;
+     std::vector<double>* latency = &latency_;
+-    dispatch_semaphore_t slot = pace_present_ ? frames_free_ : nullptr;
+-    frame_drawable_ = true;
++    // Exactly one CPU slot per real game frame, including paced presentation.
++    dispatch_semaphore_t slot = pace_present_ && !middle ? frames_free_ : nullptr;
++    if (!middle) frame_drawable_ = true;
++    auto* generated = &generated_shown_;
+     [drawable addPresentedHandler:^(id<MTLDrawable> shown_drawable) {
+       if (slot) dispatch_semaphore_signal(slot);  // RECOMP_PACE_PRESENT
+       const double t = shown_drawable.presentedTime;
+       FrameLogLine("s %.4f", t);  // (the frame log's; 0: dropped)
+       if (t <= 0) return;  // dropped
+       std::lock_guard<std::mutex> l(*mu);
++      if (middle) ++*generated;
+       shown->push_back(t);
+       if (t_present > 0 && t > t_present) latency->push_back((t - t_present) * 1e3);
+     }];
+@@ -9072,9 +9183,16 @@
+     // after the last: a variable-refresh display (ProMotion, Adaptive-Sync
+     // set to Variable) then shows each frame when it is ready instead of
+     // on a fixed 120 Hz grid (an 85 fps game shown 8.3 or 16.7 ms apart).
+-    if (vsync_ && !link_on_)
+-      [cmd_ presentDrawable:drawable afterMinimumDuration:MinFrameDuration()];
+-    else
++    if (vsync_ && (tv || !link_on_)) {
++      double duration = tv ? 1.0 / double(tv.refresh > 0 ? tv.refresh : 60) : MinFrameDuration();
++      if (middle || frame_head_) {
++        // Use whole display intervals. A slight overshoot of the expected
++        // game period must not add an extra refresh to every half-frame.
++        const double ticks = std::floor(frames_.halfPeriod / duration + 0.2);
++        duration *= std::max(1.0, ticks);
++      }
++      [cmd_ presentDrawable:drawable afterMinimumDuration:duration];
++    } else
+       [cmd_ presentDrawable:drawable];
+     NotePresentation({bw, bh, pw, ph, r});
+   }
+@@ -9179,6 +9297,7 @@
+   id<MTLDevice> dev_ = nil;
+   id<MTLCommandQueue> queue_ = nil;
+   CAMetalLayer* layer_ = nil;
++  LPMGameDisplay* display_ = nil;
+   size_t uniform_align_ = 256;
+   bool back_buffer_alpha_ = false;  // SetBackBufferAlpha
+   bool bc_ = true;  // the GPU samples BC1-3 (else DXT is decoded on upload)
+@@ -9859,6 +9978,10 @@
+   id<MTLSamplerState> quad_sampler_[2] = {};
+
+   // Encoding thread: the frame's command buffers and encoders.
++  bool frames_on_ = false;
++  PCFrameGenerator frames_;  // encoding thread only
++  id<MTLCommandBuffer> frame_head_ = nil;
++  unsigned generated_shown_ = 0;  // shown_mu_
+   id<MTLCommandBuffer> cmd_ = nil;
+   id<MTLCommandBuffer> upload_cb_ = nil;  // queued before cmd_
+   id<MTLCommandBuffer> last_cb_ = nil;    // the last one committed

@@ -11,6 +11,16 @@ NSString* const kIosResolutionKey = @"IosResolution";
 NSString* const kIosFrameLimitKey = @"IosFrameLimit";
 NSString* const kTvResolutionKey = @"TvResolution";
 NSString* const kTvFrameLimitKey = @"TvFrameLimit";
+// The aspect/queue is picked at launch, while the external scene can
+// connect and disconnect independently throughout the game.
+struct IosDisplayPlan {
+  bool tvMode;
+  bool requestExternal;
+};
+inline IosDisplayPlan PlanIosDisplay(NSInteger choice, bool available, bool mirrored) {
+  if (choice == 1) return {false, false};  // Device
+  return {choice == 2 || available || mirrored, true};
+}
 struct TvResolution { int w, h; };
 constexpr std::array<TvResolution,4> kTvResolutions = {{
     {1280,720}, {1600,900}, {1920,1080}, {3840,2160}

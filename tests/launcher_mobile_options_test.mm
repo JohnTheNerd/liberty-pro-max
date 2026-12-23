@@ -8,6 +8,15 @@ int main() {
     auto check = [&](bool ok, const char* what) { if (!ok) { std::fprintf(stderr,"FAIL: %s\n",what); failures++; } };
     NSString* suite = [@"launcher-mobile-test-" stringByAppendingString:NSUUID.UUID.UUIDString];
     NSUserDefaults* d = [[NSUserDefaults alloc] initWithSuiteName:suite];
+    const auto local = PlanIosDisplay(0, false, false);
+    check(!local.tvMode && local.requestExternal, "Auto listens for an external display after launch");
+    check(PlanIosDisplay(0, true, false).tvMode, "Auto sees an external scene without mirroring");
+    check(PlanIosDisplay(0, false, true).tvMode, "Auto detects a mirrored receiver");
+    const auto device = PlanIosDisplay(1, true, true);
+    check(!device.tvMode && !device.requestExternal, "Device overrides a connected receiver");
+    const auto forced = PlanIosDisplay(2, false, false);
+    check(forced.tvMode && forced.requestExternal, "TV keeps 16:9 if the receiver connects later");
+    check(![MobileResolutionKey(true) isEqual:MobileResolutionKey(false)], "TV and device resolutions are independent");
     RegisterMobileDefaults(d, true);
     check([d integerForKey:kTvResolutionKey] == 2,"TV keeps 1080p default");
     check([d integerForKey:kTvFrameLimitKey] == 3,"TV keeps uncapped default");
@@ -98,6 +107,19 @@ int main() {
     [@"ready\n" writeToFile:status atomically:YES encoding:NSUTF8StringEncoding error:nil];
     check(!MobileTransferInProgress(install),"completed transfer allows Play");
     [NSFileManager.defaultManager removeItemAtPath:install error:nil];
+    [d setInteger:2 forKey:kMetalFXScaleKey];
+    for (NSInteger mode : {2, 4, 5, 6, 5}) {
+      [d setInteger:mode forKey:kAntiAliasingKey];
+      ApplyOptions(d);
+      const char* frames = getenv("RECOMP_PC_FRAMES");
+      check(frames && !strcmp(frames, mode == 6 ? "1" : "0"), "only the 2x choice enables frame generation");
+      const char* filter = getenv("RECOMP_UPSCALER");
+      const char* scale = getenv("RECOMP_RENDER_SCALE");
+      check(filter && !strcmp(filter, mode == 2 ? "metalfx" : mode == 4 ? "metalfx-spatial" : "bicubic"),
+            "scene filter reaches the renderer");
+      check(scale && !strcmp(scale, "0.58"), "scale reaches the renderer");
+    }
+    [d removePersistentDomainForName:suite];
     return failures ? 1 : 0;
   }
 }

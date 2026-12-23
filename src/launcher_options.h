@@ -508,13 +508,17 @@ void ApplyOptions(NSUserDefaults* d) {
   // The Metal renderer (its anti-aliasing, upscalers and fixes): without
   // GTAIV_GFX the runtime takes its generic SDL GPU path, much slower.
   setenv("GTAIV_GFX", "metal", 0);
+  setenv("RECOMP_PC_FRAMES", [d integerForKey:kAntiAliasingKey] == 6 ? "1" : "0", 1);
   switch ([d integerForKey:kAntiAliasingKey]) {
     case 1: setenv("RECOMP_UPSCALER", "smaa", 1); break;
     case 2:
-    case 4: {
-      // MetalFX upscales: the scene drawn at this share of the screen.
+    case 4:
+    case 5:
+    case 6: {
+      // Draw the scene at this share of the output before adding the HUD.
       static const char* const kScales[] = {"1.0", "0.67", "0.58", "0.5"};
-      setenv("RECOMP_UPSCALER", [d integerForKey:kAntiAliasingKey] == 4 ? "metalfx-spatial" : "metalfx", 1);
+      const NSInteger mode = [d integerForKey:kAntiAliasingKey];
+      setenv("RECOMP_UPSCALER", mode >= 5 ? "bicubic" : mode == 4 ? "metalfx-spatial" : "metalfx", 1);
       setenv("RECOMP_RENDER_SCALE", kScales[std::clamp<NSInteger>([d integerForKey:kMetalFXScaleKey], 0, 3)], 1);
       break;
     }

@@ -320,10 +320,12 @@ bool RealPad() {
   const bool real = RealPad();
   if (real) DetachPad();
   else AttachPad();
-  if (!self.view) {
+  // SDL replaces its initial root view when the Metal surface is ready.
+  if (!self.view.window) {
     UIWindow* window = nil;
     for (UIScene* scene in UIApplication.sharedApplication.connectedScenes)
-      if ([scene isKindOfClass:UIWindowScene.class])
+      if ([scene isKindOfClass:UIWindowScene.class] &&
+          [scene.session.role isEqualToString:UIWindowSceneSessionRoleApplication])
         for (UIWindow* w in ((UIWindowScene*)scene).windows)
           if (w.isKeyWindow && w.rootViewController.view) window = w;
     if (!window) return;

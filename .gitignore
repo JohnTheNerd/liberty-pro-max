@@ -15,3 +15,17 @@ CMakeUserPresets.json
 __pycache__/
 .DS_Store
 *.log
+
+# XcodeGen output and local PC game data.
+/LibertyPC.xcodeproj/
+/GTAIV/
+/GTAIV-1.0.8.0/
+/depot_12211/
+*.exe
+*.rpf
+*.img
+SGTA4*
+/com.apple.DeveloperTools/
+
+# User-supplied local app artwork
+/icon.png
